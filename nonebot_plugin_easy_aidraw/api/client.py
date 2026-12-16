@@ -122,7 +122,9 @@ async def generate_image(
     _require_key(cfg.draw_backend, cfg.draw_api_key)
     async with httpx.AsyncClient(**_client_kwargs(cfg)) as client:
         logger.info(f"[绘图] 请求: model={cfg.model}, prompt_len={len(prompt)}, mode=txt2img")
-        resp = await _post_json(client, cfg.api_url, cfg.headers, _json_payload(cfg, prompt, model=model, size=size, n=n))
+        resp = await _post_json(
+            client, cfg.api_url, cfg.headers, _json_payload(cfg, prompt, model=model, size=size, n=n)
+        )
     results = _results_from(resp)
     logger.info(f"[绘图] 生成成功: 共 {len(results)} 张")
     return results, _build_usage(resp, model or cfg.model)

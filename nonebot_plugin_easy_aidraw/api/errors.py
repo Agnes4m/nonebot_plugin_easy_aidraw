@@ -16,6 +16,7 @@ _SECRET_RE = re.compile(r"sk-[A-Za-z0-9_\-]{6,}")
 def redact_secrets(text: str) -> str:
     return _SECRET_RE.sub("sk-***", text)
 
+
 _USER_FRIENDLY = {
     "insufficient_quota": "💰 账户余额不足，请联系管理员充值",
     "invalid_api_key": "🔑 API Key 无效，请联系管理员检查配置",
