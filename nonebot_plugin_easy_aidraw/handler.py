@@ -14,9 +14,8 @@ from nonebot.permission import SUPERUSER
 from nonebot_plugin_alconna import Image, UniMessage, UniMsg, on_alconna
 
 from .api import (
-    check_group_access,
+    check_access,
     check_nsfw,
-    check_whitelist_blacklist,
     cleanup_cache,
     edit_image,
     generate_image,
@@ -220,8 +219,8 @@ async def handle_draw(bot: Bot, event: Event, arp: Arparma, unimsg: UniMsg):
     user_id = event.get_user_id()
     logger.debug(f"[绘图] handle_draw 入口 user={user_id} arp.main_args={arp.main_args}")
 
-    if not (passed := check_whitelist_blacklist(event))[0]:
-        hit("blacklist")
+    if not (passed := check_access(event))[0]:
+        hit("access_denied")
         dump()
         return await _finish_with(f"❌ 访问被拒绝：{passed[1]}")
 
@@ -237,10 +236,6 @@ async def handle_draw(bot: Bot, event: Event, arp: Arparma, unimsg: UniMsg):
     logger.debug(f"[绘图] cfg.model={cfg.model} backend={cfg.draw_backend} super={is_superuser}")
 
     if _is_group(event):
-        if not (passed := check_group_access(event))[0]:
-            hit("group_blacklist")
-            dump()
-            return await _finish_with(f"❌ 访问被拒绝：{passed[1]}")
         if (nsfw_hit := check_nsfw(prompt))[0]:
             hit("nsfw_blocked")
             dump()

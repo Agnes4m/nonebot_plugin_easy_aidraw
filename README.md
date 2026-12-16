@@ -121,14 +121,11 @@ draw_user_cooldown = 60           # 单用户冷却时间（秒），0 禁用，
 draw_concurrent = false           # 是否允许并发请求；false（默认）=前一个请求完成才继续下一个
 draw_nsfw_enabled = false         # 启用 NSFW 关键词过滤（仅群聊）
 draw_nsfw_keywords = []           # 敏感词列表（子串匹配，命中即拒绝）
-draw_whitelist_mode = false       # 白名单模式（true 启用白名单，false 走黑名单）
-draw_whitelist = []               # 白名单用户 ID（QQ 号），对群/私聊统一生效
-draw_blacklist = []               # 黑名单用户 ID
-draw_group_mode = "blacklist"     # 群名单模式：whitelist 白名单 / blacklist 黑名单
-draw_group_list = []              # 群号名单，按群号匹配（填数字或字符串均可）
+draw_whitelist = []               # 白名单：用户号或群号，命中任一才放行（空=不限制）
+draw_blacklist = []               # 黑名单：用户号或群号，命中任一即拒绝（优先于白名单）
 ```
 
-> 用户名单（`draw_whitelist` / `draw_blacklist`）按 QQ 号全局生效；群名单（`draw_group_list`）按群号生效，仅在群聊中检查。超级用户可无视用户冷却，但仍受群名单与 NSFW 过滤约束。
+> 访问控制只需两个名单：`draw_whitelist` / `draw_blacklist`，每个条目既可以填用户号（QQ 号）也可以填群号，对群聊和私聊统一生效。两个名单都留空即不限制；白名单非空时用户号或群号命中任一才放行；黑名单命中任一即拒绝。超级用户可无视用户冷却，但仍受名单与 NSFW 过滤约束。
 > NSFW 关键词若安装了 `opencc-python-reimplemented`，会自动做简繁归一（如「裸体」与「裸體」互相命中）；未安装时退化为普通小写匹配。
 
 ### 图片缓存

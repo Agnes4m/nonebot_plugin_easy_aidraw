@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Union
 
 from pydantic import BaseModel, Field
 
@@ -45,13 +45,11 @@ class EnvConfig(BaseModel):
     draw_proxy: Optional[str] = None
     draw_nsfw_enabled: bool = False
     draw_nsfw_keywords: List[str] = []
-    draw_whitelist_mode: bool = False
-    draw_whitelist: List[str] = []
-    draw_blacklist: List[str] = []
-    # 群聊级访问控制：mode 为 whitelist/blacklist，list 中为群号/频道 ID
-    # （用字符串存储，兼容 .env 中写的裸数字 ID）
-    draw_group_mode: str = "blacklist"
-    draw_group_list: List[str] = Field(default_factory=list)
+    # 访问控制：名单同时接受用户号和群号（字符串存储，兼容 .env 中的裸数字 ID）。
+    # 白名单非空时用户号或群号命中任一即放行；黑名单命中任一即拒绝。
+    # 允许 int 以便 .env 中的裸数字 ID 通过校验，随后在 __init__ 统一归一为 str。
+    draw_whitelist: List[Union[str, int]] = Field(default_factory=list)
+    draw_blacklist: List[Union[str, int]] = Field(default_factory=list)
     draw_quality: Optional[str] = None
     draw_n: Optional[int] = None
     draw_user_cooldown: int = 60
@@ -67,8 +65,9 @@ class EnvConfig(BaseModel):
 
     def __init__(self, **data):  # type: ignore[override]
         super().__init__(**data)
-        # 兼容 .env 中写的纯数字群号（TOML 风格裸数组会被解析为 int）
-        self.draw_group_list = [str(x) for x in self.draw_group_list]
+        # 兼容 .env 中写的纯数字 ID（裸数组会被解析为 int）
+        self.draw_whitelist = [str(x) for x in self.draw_whitelist]
+        self.draw_blacklist = [str(x) for x in self.draw_blacklist]
         _materialize(self)
 
 
