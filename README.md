@@ -124,7 +124,12 @@ draw_nsfw_keywords = []           # 敏感词列表（子串匹配，命中即�
 draw_whitelist_mode = false       # 白名单模式（true 启用白名单，false 走黑名单）
 draw_whitelist = []               # 白名单用户 ID（QQ 号），对群/私聊统一生效
 draw_blacklist = []               # 黑名单用户 ID
+draw_group_mode = "blacklist"     # 群名单模式：whitelist 白名单 / blacklist 黑名单
+draw_group_list = []              # 群号名单，按群号匹配（填数字或字符串均可）
 ```
+
+> 用户名单（`draw_whitelist` / `draw_blacklist`）按 QQ 号全局生效；群名单（`draw_group_list`）按群号生效，仅在群聊中检查。超级用户可无视用户冷却，但仍受群名单与 NSFW 过滤约束。
+> NSFW 关键词若安装了 `opencc-python-reimplemented`，会自动做简繁归一（如「裸体」与「裸體」互相命中）；未安装时退化为普通小写匹配。
 
 ### 图片缓存
 
@@ -149,12 +154,12 @@ draw_cache_ttl = 86400            # 缓存过期时间（秒）
 - **用户冷却**：单用户 N 秒内只能请求一次（可配置，超级用户无视）
 - **图生图**：回复图片时自动走 `/images/edits`（OpenAI 官方 multipart/form-data），文生图与图生图端点可独立配置
 - 提示语带模式标签（文生图 / 图生图），并输出耗时、张数、模型
-- NSFW 敏感词过滤（仅群聊，子串匹配，命中即拒绝）
-- 黑白名单访问控制（按用户 ID，全局生效）
+- NSFW 敏感词过滤（仅群聊，子串匹配 + 可选简繁归一，命中即拒绝）
+- 黑白名单访问控制（按用户 ID 全局生效 + 按群号在群聊生效）
 - URL / base64 两种返回格式（URL 发送失败自动回退下载转 base64 重发）
 - 垫图统一以 bytes 形式上游传递（不向 API 透传 URL）
 - 可选图片缓存与一键清理
-- 子选项：`--model` / `--size` / `--n` 覆盖全局配置
+- 子选项：`--model` / `--size` / `--n` 覆盖全局配置（模型覆盖会真正应用到上游请求）
 - 错误信息脱敏：401/429/4xx/5xx 走白名单友好提示
 - 内置调用指标：成功 / 失败 / 冷却 / 黑名单 / NSFW 等计数，每次请求结束写日志
 

@@ -27,6 +27,7 @@ def match_nsfw(prompt: str, *, keywords: list[str], enabled: bool) -> tuple[bool
         return False, None
     norm = normalize_text(prompt)
     for kw in keywords or ():
-        if kw and kw.lower() in norm:
+        # 关键词也做同样的简繁归一，保证「裸體」能命中简体 prompt 的「裸体」等
+        if kw and normalize_text(kw) in norm:
             return True, kw
     return False, None

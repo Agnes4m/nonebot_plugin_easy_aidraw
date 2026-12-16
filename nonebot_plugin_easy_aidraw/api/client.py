@@ -11,7 +11,7 @@ from ..env_config import EnvConfig
 from ..models import ImageData, ImageResponse, Usage
 from .cache import b64_to_path
 from .config_loader import get_config
-from .errors import sanitize_error
+from .errors import PublicError, redact_secrets, sanitize_api_error, sanitize_error
 
 __all__ = ["edit_image", "generate_image"]
 
@@ -29,7 +29,15 @@ def _safe_headers(headers: dict) -> dict:
 
 def _sanitize_for_log(obj):
     if isinstance(obj, dict):
-        return {k: ("<bytes>" if k == "b64_json" else _sanitize_for_log(v)) for k, v in obj.items()}
+        sanitized = {}
+        for k, v in obj.items():
+            if k == "b64_json":
+                sanitized[k] = "<bytes>"
+            elif k == "error":
+                sanitized[k] = "<redacted>"  # 上游 error 体可能含敏感信息
+            else:
+                sanitized[k] = _sanitize_for_log(v)
+        return sanitized
     if isinstance(obj, list):
         return [_sanitize_for_log(i) for i in obj]
     return obj
@@ -45,8 +53,10 @@ def _build_usage(resp: ImageResponse, default_model: str) -> dict:
     }
 
 
-def _json_payload(cfg: EnvConfig, prompt: str, *, size: str | None = None, n: int | None = None) -> dict:
-    payload: dict = {"model": cfg.model, "prompt": prompt}
+def _json_payload(
+    cfg: EnvConfig, prompt: str, *, model: str | None = None, size: str | None = None, n: int | None = None
+) -> dict:
+    payload: dict = {"model": model or cfg.model, "prompt": prompt}
     if size:
         payload["size"] = size
     if cfg.draw_backend == "openai":
@@ -56,9 +66,10 @@ def _json_payload(cfg: EnvConfig, prompt: str, *, size: str | None = None, n: in
 
 
 def _extract_all(resp: ImageResponse) -> list[ImageData]:
+    if resp.error:
+        raise PublicError(sanitize_api_error(resp.error))
     if not resp.data:
-        safe = resp.model_dump(exclude={"usage"}, exclude_none=True)
-        raise ValueError(f"API 返回格式异常: {safe}")
+        raise PublicError("❌ 上游响应不含图片数据，请稍后重试或联系管理员")
     return resp.data
 
 
@@ -82,7 +93,7 @@ def _parse_image_response(response: httpx.Response, url: str) -> ImageResponse:
         raise RuntimeError("⏰ 上游服务超时，请稍后重试") from e
     except httpx.HTTPStatusError as e:
         body = (e.response.text or "").strip()
-        logger.warning(f"[绘图] 上游 HTTP {e.response.status_code} url={url} body={body[:500]}")
+        logger.warning(f"[绘图] 上游 HTTP {e.response.status_code} url={url} body={redact_secrets(body[:500])}")
         raise RuntimeError(sanitize_error(e.response.status_code, body)) from e
     except httpx.HTTPError as e:
         logger.warning(f"[绘图] 上游网络错误 url={url}: {type(e).__name__}: {e}")
@@ -105,20 +116,20 @@ def _require_key(backend: str, api_key: str) -> None:
 
 
 async def generate_image(
-    prompt: str, *, size: str | None = None, n: int | None = None
+    prompt: str, *, model: str | None = None, size: str | None = None, n: int | None = None
 ) -> tuple[list[str | Path], dict]:
     cfg = get_config()
     _require_key(cfg.draw_backend, cfg.draw_api_key)
     async with httpx.AsyncClient(**_client_kwargs(cfg)) as client:
         logger.info(f"[绘图] 请求: model={cfg.model}, prompt_len={len(prompt)}, mode=txt2img")
-        resp = await _post_json(client, cfg.api_url, cfg.headers, _json_payload(cfg, prompt, size=size, n=n))
+        resp = await _post_json(client, cfg.api_url, cfg.headers, _json_payload(cfg, prompt, model=model, size=size, n=n))
     results = _results_from(resp)
     logger.info(f"[绘图] 生成成功: 共 {len(results)} 张")
-    return results, _build_usage(resp, cfg.model)
+    return results, _build_usage(resp, model or cfg.model)
 
 
 async def edit_image(
-    prompt: str, image_b64: str, *, size: str | None = None, n: int | None = None
+    prompt: str, image_b64: str, *, model: str | None = None, size: str | None = None, n: int | None = None
 ) -> tuple[list[str | Path], dict]:
     cfg = get_config()
     if cfg.draw_backend != "openai":
@@ -127,7 +138,7 @@ async def edit_image(
         )
     _require_key(cfg.draw_backend, cfg.draw_api_key)
 
-    form_data: dict = {"model": cfg.model, "prompt": prompt, "n": str(n or cfg.draw_n or 1)}
+    form_data: dict = {"model": model or cfg.model, "prompt": prompt, "n": str(n or cfg.draw_n or 1)}
     if size:
         form_data["size"] = size
     if cfg.draw_backend == "openai":
@@ -146,4 +157,4 @@ async def edit_image(
 
     results = _results_from(resp)
     logger.info(f"[绘图] 生成成功: 共 {len(results)} 张")
-    return results, _build_usage(resp, cfg.model)
+    return results, _build_usage(resp, model or cfg.model)

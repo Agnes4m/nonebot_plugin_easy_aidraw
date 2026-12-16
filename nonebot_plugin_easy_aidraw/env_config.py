@@ -48,6 +48,10 @@ class EnvConfig(BaseModel):
     draw_whitelist_mode: bool = False
     draw_whitelist: List[str] = []
     draw_blacklist: List[str] = []
+    # 群聊级访问控制：mode 为 whitelist/blacklist，list 中为群号/频道 ID
+    # （用字符串存储，兼容 .env 中写的裸数字 ID）
+    draw_group_mode: str = "blacklist"
+    draw_group_list: List[str] = Field(default_factory=list)
     draw_quality: Optional[str] = None
     draw_n: Optional[int] = None
     draw_user_cooldown: int = 60
@@ -63,6 +67,8 @@ class EnvConfig(BaseModel):
 
     def __init__(self, **data):  # type: ignore[override]
         super().__init__(**data)
+        # 兼容 .env 中写的纯数字群号（TOML 风格裸数组会被解析为 int）
+        self.draw_group_list = [str(x) for x in self.draw_group_list]
         _materialize(self)
 
 

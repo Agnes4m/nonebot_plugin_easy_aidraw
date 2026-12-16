@@ -14,6 +14,7 @@ from nonebot.permission import SUPERUSER
 from nonebot_plugin_alconna import Image, UniMessage, UniMsg, on_alconna
 
 from .api import (
+    check_group_access,
     check_nsfw,
     check_whitelist_blacklist,
     cleanup_cache,
@@ -21,6 +22,7 @@ from .api import (
     generate_image,
     get_config,
 )
+from .api.errors import safe_error_message
 from .metrics import dump, hit
 
 __all__ = ["clear_cache_command", "draw_command"]
@@ -69,22 +71,37 @@ def _to_data_uri(data: bytes) -> str:
 
 async def _send_single(result: str | Path) -> None:
     if isinstance(result, Path):
-        await UniMessage.image(url=_to_data_uri(result.read_bytes())).send()
+        data = await asyncio.to_thread(result.read_bytes)
+        await UniMessage.image(url=_to_data_uri(data)).send()
         return
     try:
         await UniMessage.image(url=result).send()
     except Exception as e:
         logger.warning(f"[绘图] URL 发送失败，回退下载转 base64: {e}")
-        async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT, trust_env=False) as client:
+        proxy = get_config().draw_proxy
+        async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT, trust_env=bool(proxy), proxy=proxy) as client:
             data = (await client.get(result)).content
         await UniMessage.image(url=_to_data_uri(data)).send()
 
 
 def _check_cooldown(user_id: str, cooldown_sec: int) -> tuple[bool, int]:
-    if cooldown_sec <= 0 or (last := _user_last_request.get(user_id)) is None:
+    """原子地检查并预约冷却：通过时立即写入时间戳，杜绝排队绕过。
+
+    该函数内没有 await，在单线程事件循环里检查与写入之间不会被打断。
+    """
+    now = time.time()
+    # 顺带清理过期条目，避免 _user_last_request 无限增长
+    if len(_user_last_request) > 1024:
+        for uid in [u for u, t in _user_last_request.items() if now - t > 86400]:
+            _user_last_request.pop(uid, None)
+    if cooldown_sec <= 0:
         return True, 0
-    remain = cooldown_sec - int(time.time() - last)
-    return (True, 0) if remain <= 0 else (False, remain)
+    if (last := _user_last_request.get(user_id)) is not None:
+        remain = cooldown_sec - int(now - last)
+        if remain > 0:
+            return False, remain
+    _user_last_request[user_id] = now
+    return True, 0
 
 
 def _find_image_segment(event: Event, unimsg: UniMsg):
@@ -99,7 +116,8 @@ def _find_image_segment(event: Event, unimsg: UniMsg):
 
 async def _download_bytes(url: str) -> bytes | None:
     try:
-        async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT, trust_env=False) as client:
+        proxy = get_config().draw_proxy
+        async with httpx.AsyncClient(timeout=_DOWNLOAD_TIMEOUT, trust_env=bool(proxy), proxy=proxy) as client:
             data = (await client.get(url)).content
         logger.debug(f"[绘图] URL 下载成功 url={url} size={len(data)}")
         return data
@@ -188,11 +206,11 @@ def _build_summary(used_model: str, duration_text: str, usage: dict, count: int,
 
 
 async def _do_generate(
-    prompt: str, image_b64: str | None, *, size: str | None = None, n: int | None = None
+    prompt: str, image_b64: str | None, *, model: str | None = None, size: str | None = None, n: int | None = None
 ) -> tuple[list[str | Path], dict]:
     if image_b64:
-        return await edit_image(prompt, image_b64, size=size, n=n)
-    return await generate_image(prompt, size=size, n=n)
+        return await edit_image(prompt, image_b64, model=model, size=size, n=n)
+    return await generate_image(prompt, model=model, size=size, n=n)
 
 
 @draw_command.handle()
@@ -204,10 +222,13 @@ async def handle_draw(bot: Bot, event: Event, arp: Arparma, unimsg: UniMsg):
 
     if not (passed := check_whitelist_blacklist(event))[0]:
         hit("blacklist")
+        dump()
         return await _finish_with(f"❌ 访问被拒绝：{passed[1]}")
 
     prompt = (arp.main_args.get("prompt", "") or "").strip() or unimsg.extract_plain_text().strip()
     if not prompt:
+        hit("empty_prompt")
+        dump()
         return await _finish_with("❌ 请提供绘图提示词\n例如: /绘图 一只可爱的小猫")
     logger.debug(f"[绘图] prompt={prompt!r} len={len(prompt)}")
 
@@ -215,22 +236,31 @@ async def handle_draw(bot: Bot, event: Event, arp: Arparma, unimsg: UniMsg):
     is_superuser = user_id in _superusers()
     logger.debug(f"[绘图] cfg.model={cfg.model} backend={cfg.draw_backend} super={is_superuser}")
 
+    if _is_group(event):
+        if not (passed := check_group_access(event))[0]:
+            hit("group_blacklist")
+            dump()
+            return await _finish_with(f"❌ 访问被拒绝：{passed[1]}")
+        if (nsfw_hit := check_nsfw(prompt))[0]:
+            hit("nsfw_blocked")
+            dump()
+            return await _finish_with(f"❌ 检测到敏感词「{nsfw_hit[1]}」")
+
     if not is_superuser:
         ok, remain = _check_cooldown(user_id, cfg.draw_user_cooldown)
         if not ok:
             hit("cooldown")
+            dump()
             mins, secs = divmod(remain, 60)
             return await _finish_with(f"⏳ 冷却中，还需等待 {mins}分{secs}秒")
-
-    if _is_group(event) and (nsfw_hit := check_nsfw(prompt))[0]:
-        hit("nsfw_blocked")
-        return await _finish_with(f"❌ 检测到敏感词「{nsfw_hit[1]}」")
 
     image_b64: str | None = None
     seg = _find_image_segment(event, unimsg)
     if seg:
         image_bytes = await _fetch_image_bytes(bot, seg)
         if image_bytes is None:
+            hit("image_fetch_failed")
+            dump()
             return await _finish_with("❌ 获取垫图失败，请重试或联系管理员")
         image_b64 = base64.b64encode(image_bytes).decode()
         logger.info(f"[绘图] 垫图就绪: {len(image_bytes)} bytes b64_len={len(image_b64)}")
@@ -238,9 +268,11 @@ async def handle_draw(bot: Bot, event: Event, arp: Arparma, unimsg: UniMsg):
     mode = "img2img" if image_b64 else "txt2img"
     hit(mode)
 
-    used_model = (arp.options.get("model", {}) or {}).get("model") or cfg.model
-    size_opt = (arp.options.get("size", {}) or {}).get("size")
-    count_opt = (arp.options.get("n", {}) or {}).get("n")
+    # Alconna 1.8+ 的 arp.options[name] 是 OptionResult 对象，子参数在 .args 里。
+    # 用 arp.query 兼容新旧版本：新版本 query 走 query_path，旧版本走 options dict。
+    used_model = arp.query("model.model") or cfg.model
+    size_opt = arp.query("size.size") or cfg.draw_default_size
+    count_opt = arp.query("n.n") or cfg.draw_n
     async with _pending_lock:
         _pending += 1
         pending_snapshot = _pending
@@ -258,8 +290,7 @@ async def handle_draw(bot: Bot, event: Event, arp: Arparma, unimsg: UniMsg):
         async def _call():
             nonlocal start_ts
             start_ts = time.perf_counter()
-            _user_last_request[user_id] = time.time()
-            return await _do_generate(prompt, image_b64, size=size_opt, n=count_opt)
+            return await _do_generate(prompt, image_b64, model=used_model, size=size_opt, n=count_opt)
 
         if cfg.draw_concurrent:
             results, usage_info = await _call()
@@ -268,13 +299,14 @@ async def handle_draw(bot: Bot, event: Event, arp: Arparma, unimsg: UniMsg):
                 results, usage_info = await _call()
     except Exception as e:
         logger.exception(f"[绘图] 生成失败: {e}")
-        error_msg = str(e) or f"{type(e).__name__}"
+        error_msg = safe_error_message(e)
         hit("failed")
     finally:
         async with _pending_lock:
             _pending -= 1
 
     if error_msg:
+        dump()
         return await _finish_with(f"❌ 生成失败: {error_msg}")
 
     hit("success")
@@ -287,7 +319,7 @@ async def handle_draw(bot: Bot, event: Event, arp: Arparma, unimsg: UniMsg):
         await UniMessage.text(_build_summary(used_model, duration_text, usage_info, len(results), mode)).send()
     except Exception as e:
         logger.exception(f"[绘图] 发送失败: {e}")
-        await _finish_with(f"❌ 发送失败: {results}")
+        await _finish_with("❌ 发送失败，请稍后重试")
     finally:
         if not cfg.draw_cache_enabled:
             for r in results:

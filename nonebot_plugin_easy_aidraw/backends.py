@@ -35,8 +35,13 @@ def _normalize_base(url: str) -> str:
 
 
 def _ensure_v1(base: str) -> str:
-    """如果 base 不以 /v1 结尾，自动补 /v1 以兼容 OpenAI 风格代理。"""
-    return base if base.endswith("/v1") else f"{base}/v1"
+    """如果 base 已含版本段（/v1、/v1beta 等）或 OpenAI 风格路径，就不再补 /v1。"""
+    if base.endswith("/v1") or base.endswith("/v1beta"):
+        return base
+    # 自定义路径（如 http://host/openai）由用户自己控制，不擅自追加 /v1
+    if base.rstrip("/").count("/") > 2:  # http://host/path/to 形式
+        return base
+    return f"{base}/v1"
 
 
 def _resolve_endpoint(raw_url: str, backend: str, suffix: str) -> str:
@@ -66,7 +71,11 @@ def resolve_edit_url(backend: str, txt2img_url: str, edits_url: str) -> str:
         return _resolve_endpoint(edits_url, backend, BACKEND_DEFAULTS.get(backend, {}).get("img2img", "/images/edits"))
     defaults = BACKEND_DEFAULTS.get(backend)
     if not defaults:
-        return txt2img_url.replace("/images/generations", "/images/edits")
+        # 未知后端：优先把文生图路径里的 generations 替换为 edits；
+        # 若路径里没有该子串，则退到通用的 /images/edits，避免 edit 端点退化成 generate。
+        if "/images/generations" in txt2img_url:
+            return txt2img_url.replace("/images/generations", "/images/edits")
+        return txt2img_url.rstrip("/") + "/images/edits"
     default_base = defaults["base"]
     if txt2img_url and not txt2img_url.startswith(default_base):
         base = _normalize_base(txt2img_url.rstrip("/"))
